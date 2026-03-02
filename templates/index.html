@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitHub Webhook Events</title>
+
+  <style>
+    /* =========================================================
+       Basic reset and page layout
+       We keep the design clean and minimal as required by PDF
+    ========================================================= */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #f5f5f5;
+      color: #333;
+      padding: 30px 20px;
+    }
+
+    /* Page header */
+    header {
+      text-align: center;
+      margin-bottom: 30px;
+    }
+
+    header h1 {
+      font-size: 1.8rem;
+      color: #24292e;   /* GitHub's dark color */
+    }
+
+    header p {
+      font-size: 0.9rem;
+      color: #666;
+      margin-top: 6px;
+    }
+
+    /* The container that holds all event cards */
+    #events-container {
+      max-width: 750px;
+      margin: 0 auto;
+    }
+
+    /* Each event is shown as a card */
+    .event-card {
+      background: #fff;
+      border-left: 4px solid #ccc;   /* default color — overridden below */
+      border-radius: 4px;
+      padding: 14px 18px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Color-code each event type so they're easy to tell apart */
+    .event-card.PUSH         { border-left-color: #0075ca; }  /* blue */
+    .event-card.PULL_REQUEST { border-left-color: #6f42c1; }  /* purple */
+    .event-card.MERGE        { border-left-color: #28a745; }  /* green */
+
+    /* The badge label (PUSH / PR / MERGE) shown next to the message */
+    .badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: bold;
+      padding: 2px 8px;
+      border-radius: 12px;
+      margin-right: 10px;
+      text-transform: uppercase;
+      color: #fff;
+    }
+
+    .badge.PUSH         { background-color: #0075ca; }
+    .badge.PULL_REQUEST { background-color: #6f42c1; }
+    .badge.MERGE        { background-color: #28a745; }
+
+    /* The formatted message text */
+    .event-message {
+      font-size: 0.95rem;
+      line-height: 1.5;
+    }
+
+    /* Shown when there are no events yet */
+    #empty-state {
+      text-align: center;
+      color: #999;
+      font-size: 0.95rem;
+      margin-top: 60px;
+    }
+
+    /* Small status bar at the bottom showing poll timer */
+    #status-bar {
+      text-align: center;
+      font-size: 0.78rem;
+      color: #aaa;
+      margin-top: 24px;
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- =====================================================
+       Page Header
+  ====================================================== -->
+  <header>
+    <h1>GitHub Repository Events</h1>
+    <p>Live feed — updates every 15 seconds</p>
+  </header>
+
+  <!-- =====================================================
+       Events Container
+       JavaScript will inject event cards here
+  ====================================================== -->
+  <div id="events-container">
+    <!-- Empty state shown while loading or if no events exist -->
+    <div id="empty-state">No events yet. Waiting for GitHub activity...</div>
+  </div>
+
+  <!-- =====================================================
+       Status bar — shows countdown and last refresh time
+  ====================================================== -->
+  <div id="status-bar">Next refresh in <span id="countdown">15</span>s</div>
+
+
+  <!-- =====================================================
+       JavaScript — Polling Logic
+
+       WHY JavaScript instead of a framework?
+       The PDF says simple HTML + JS. No React, no Vue.
+       Plain JS is easy to explain in an interview.
+  ====================================================== -->
+  <script>
+    // =========================================================
+    // We track which events have already been displayed.
+    // This is a Set of request_id strings.
+    // Using a Set means checking for duplicates is fast (O(1)).
+    // =========================================================
+    const displayedIds = new Set();
+
+    // =========================================================
+    // formatMessage(event)
+    //
+    // Takes a raw event object from /events and returns
+    // the formatted string exactly as required by the PDF.
+    //
+    // For PUSH:
+    //   "{author} pushed to {to_branch} on {timestamp}"
+    //
+    // For PULL_REQUEST:
+    //   "{author} submitted a pull request from {from_branch} to {to_branch} on {timestamp}"
+    //
+    // For MERGE:
+    //   "{author} merged branch {from_branch} to {to_branch} on {timestamp}"
+    // =========================================================
+    function formatMessage(event) {
+      const { author, action, from_branch, to_branch, timestamp } = event;
+
+      if (action === "PUSH") {
+        return `"${author}" pushed to "${to_branch}" on ${timestamp}`;
+      }
+
+      if (action === "PULL_REQUEST") {
+        return `"${author}" submitted a pull request from "${from_branch}" to "${to_branch}" on ${timestamp}`;
+      }
+
+      if (action === "MERGE") {
+        return `"${author}" merged branch "${from_branch}" to "${to_branch}" on ${timestamp}`;
+      }
+
+      // Fallback for any unknown action type (shouldn't happen)
+      return `Unknown event by "${author}" on ${timestamp}`;
+    }
+
+    // =========================================================
+    // renderEvent(event)
+    //
+    // Creates a card DOM element for one event and appends it
+    // to the events container at the TOP (newest event first).
+    // =========================================================
+    function renderEvent(event) {
+      const container = document.getElementById("events-container");
+
+      // Remove the empty state message once we have at least one event
+      const emptyState = document.getElementById("empty-state");
+      if (emptyState) {
+        emptyState.remove();
+      }
+
+      // Create the card div
+      const card = document.createElement("div");
+
+      // Add CSS classes: "event-card" + the action type (PUSH / PULL_REQUEST / MERGE)
+      // The CSS uses these classes to apply the correct left border color
+      card.className = `event-card ${event.action}`;
+
+      // Create the colored badge (PUSH / PR / MERGE label)
+      const badge = document.createElement("span");
+      badge.className = `badge ${event.action}`;
+      badge.textContent = event.action === "PULL_REQUEST" ? "PR" : event.action;
+
+      // Create the message text
+      const message = document.createElement("span");
+      message.className = "event-message";
+      message.textContent = formatMessage(event);
+
+      // Put badge and message together inside the card
+      card.appendChild(badge);
+      card.appendChild(message);
+
+      // Insert at the top of the container (newest events appear first)
+      container.insertBefore(card, container.firstChild);
+    }
+
+    // =========================================================
+    // fetchEvents()
+    //
+    // Called every 15 seconds.
+    // 1. Fetches all events from GET /events
+    // 2. Filters out events we have already displayed
+    // 3. Renders only the NEW events
+    //
+    // WHY filter client-side?
+    // The server returns all events. The client knows which ones
+    // it has already shown (tracked in displayedIds Set).
+    // New events = events whose request_id is NOT in displayedIds.
+    // =========================================================
+    async function fetchEvents() {
+      try {
+        // Call our Flask backend
+        const response = await fetch("/events");
+
+        // Parse the JSON response
+        const events = await response.json();
+
+        // The server returns events newest-first.
+        // We reverse it so we process oldest-first and insert in order.
+        // This way, newest ends up at the top of the UI.
+        const newEvents = events
+          .filter(event => !displayedIds.has(event.request_id))  // only new ones
+          .reverse();                                             // oldest first
+
+        // Render each new event
+        newEvents.forEach(event => {
+          // Mark this event as seen before rendering
+          displayedIds.add(event.request_id);
+          renderEvent(event);
+        });
+
+      } catch (error) {
+        // If the fetch fails (e.g., Flask server is down), log it silently
+        console.error("Failed to fetch events:", error);
+      }
+    }
+
+    // =========================================================
+    // Countdown Timer
+    //
+    // Shows the user how many seconds until the next refresh.
+    // This is a nice UX touch — user knows the page is alive.
+    // =========================================================
+    let secondsLeft = 15;
+
+    function updateCountdown() {
+      document.getElementById("countdown").textContent = secondsLeft;
+
+      if (secondsLeft === 0) {
+        // Time to fetch! Reset the counter.
+        secondsLeft = 15;
+        fetchEvents();
+      } else {
+        secondsLeft--;
+      }
+    }
+
+    // =========================================================
+    // Start the app
+    //
+    // 1. Fetch events immediately on page load (don't wait 15s)
+    // 2. Then set up the 15-second polling interval
+    // =========================================================
+    fetchEvents();  // immediate first load
+
+    // setInterval runs updateCountdown() every 1 second
+    // Every 15 ticks = 15 seconds → triggers fetchEvents()
+    setInterval(updateCountdown, 1000);
+  </script>
+
+</body>
+</html>
